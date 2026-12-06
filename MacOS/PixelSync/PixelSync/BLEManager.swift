@@ -5,6 +5,7 @@ import UserNotifications
 import AppKit
 import UniformTypeIdentifiers
 import SystemConfiguration
+import IOKit.ps
 
 class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, UNUserNotificationCenterDelegate {
     var centralManager: CBCentralManager!
@@ -36,6 +37,19 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, UNUserNo
     // Pulsante in viaggio verso il telefono: se la scrittura fallisce lo segnaliamo e il testo non va perso
     private var actionInFlight = false
     private var pendingReplyText: String?
+
+    // --- BATTERIA DEL MAC SUL TELEFONO ---
+    // macOS avvisa solo quando l'alimentazione cambia (nessun controllo periodico, nessun consumo)
+    private var powerSourceNotification: CFRunLoopSource?
+    // Ultimo comando MAC_BATTERY inviato: si rimanda solo se cambia davvero
+    private var lastSentBattery: String?
+    // Batteria da inviare appena finisce il pulsante in viaggio (stesso canale comandi)
+    private var batterySendPending = false
+    // Quando è stato attaccato l'alimentatore: nei primi 60 s macOS sta ancora negoziando la potenza,
+    // quindi "attaccato ma non in carica" vale come in carica (fulmine, come Android). nil = a batteria.
+    private var pluggedInAt: Date?
+    private var powerTrackingStarted = false
+    private var heldRecheckScheduled = false
 
     var connectionAttempts = 0
     
@@ -109,6 +123,8 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, UNUserNo
         
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(macDidSleep), name: NSWorkspace.willSleepNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(macDidWake), name: NSWorkspace.didWakeNotification, object: nil)
+
+        startPowerSourceMonitoring()
     }
 
     // --- CARICAMENTO E SALVATAGGIO CONFIGURAZIONE ---
@@ -445,6 +461,9 @@ extension BLEManager: CBPeripheralDelegate {
                    let data = "MAC_NAME\u{001F}\(computerName.prefix(100))".data(using: .utf8) {
                     peripheral.writeValue(data, for: characteristic, type: .withResponse)
                 }
+
+                // Batteria del Mac: subito alla connessione, poi solo quando cambia
+                sendMacBattery(force: true)
             }
         }
     }
@@ -550,6 +569,113 @@ extension BLEManager {
             print("MacSync: Invio pulsante fallito: \(error.localizedDescription)")
             reportUnsentAction(replyText: replyText, reason: "Il telefono non ha accettato il comando.")
         }
+
+        // La batteria cambiata mentre il pulsante viaggiava parte adesso
+        if batterySendPending {
+            batterySendPending = false
+            sendMacBattery(force: true)
+        }
+    }
+}
+
+// MARK: - Batteria del Mac sul telefono
+extension BLEManager {
+
+    // Stato inviato al telefono: 0 a batteria, 1 in carica (o carico, attaccato), 2 attaccato con la carica ferma
+    // (ricarica ottimizzata, limite di carica, batteria troppo calda)
+    private struct MacBatteryReading: Equatable {
+        let level: Int
+        let state: Int
+    }
+
+    func startPowerSourceMonitoring() {
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        guard let source = IOPSNotificationCreateRunLoopSource({ context in
+            guard let context = context else { return }
+            Unmanaged<BLEManager>.fromOpaque(context).takeUnretainedValue().sendMacBattery()
+        }, context)?.takeRetainedValue() else {
+            print("MacSync: Avvisi dell'alimentazione non disponibili")
+            return
+        }
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
+        powerSourceNotification = source
+    }
+
+    private func readMacBattery() -> MacBatteryReading? {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
+
+        for source in sources {
+            guard let description = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any],
+                  description[kIOPSTypeKey] as? String == kIOPSInternalBatteryType,
+                  let current = description[kIOPSCurrentCapacityKey] as? Int,
+                  let capacity = description[kIOPSMaxCapacityKey] as? Int, capacity > 0 else { continue }
+
+            let level = min(100, max(0, Int((Double(current) * 100 / Double(capacity)).rounded())))
+            let onPower = description[kIOPSPowerSourceStateKey] as? String == kIOPSACPowerValue
+            let charging = description[kIOPSIsChargingKey] as? Bool ?? false
+            let charged = description[kIOPSIsChargedKey] as? Bool ?? false
+
+            let state: Int
+            if !onPower {
+                state = 0
+            } else if charging || charged || level >= 100 {
+                state = 1
+            } else {
+                state = 2
+            }
+            return MacBatteryReading(level: level, state: state)
+        }
+        return nil
+    }
+
+    // MAC_BATTERY␟percentuale␟stato. Senza force parte solo se è cambiato qualcosa dall'ultimo invio.
+    func sendMacBattery(force: Bool = false) {
+        guard let reading = readMacBattery() else { return }
+        let state = displayedState(for: reading)
+        let command = "MAC_BATTERY\u{001F}\(reading.level)\u{001F}\(state)"
+        if !force && command == lastSentBattery { return }
+
+        guard let peripheral = pixelPeripheral, let characteristic = commandCharacteristic,
+              peripheral.state == .connected else { return }
+
+        // Il canale comandi è quello dei pulsanti: se uno è in viaggio, la batteria parte appena finisce
+        if actionInFlight {
+            batterySendPending = true
+            return
+        }
+        guard let data = command.data(using: .utf8) else { return }
+        peripheral.writeValue(data, for: characteristic, type: .withResponse)
+        lastSentBattery = command
+    }
+
+    // Appena attaccato l'alimentatore macOS impiega qualche secondo a iniziare la carica: per 60 s
+    // "attaccato ma non in carica" si mostra come in carica (fulmine). Se dopo 60 s la carica è ancora
+    // ferma, scudo. Se si ferma più tardi (es. all'80% con la ricarica ottimizzata), scudo subito.
+    private func displayedState(for reading: MacBatteryReading) -> Int {
+        if !powerTrackingStarted {
+            // Già attaccato quando PixelSync parte: nessuna negoziazione in corso
+            powerTrackingStarted = true
+            pluggedInAt = reading.state == 0 ? nil : .distantPast
+        } else if reading.state == 0 {
+            pluggedInAt = nil
+        } else if pluggedInAt == nil {
+            pluggedInAt = Date()
+        }
+
+        guard reading.state == 2, let since = pluggedInAt else { return reading.state }
+        let elapsed = Date().timeIntervalSince(since)
+        if elapsed >= 60 { return 2 }
+
+        // Nessun avviso arriva se nel frattempo non cambia niente: si ricontrolla allo scadere dei 60 s
+        if !heldRecheckScheduled {
+            heldRecheckScheduled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + (60 - elapsed) + 1) {
+                self.heldRecheckScheduled = false
+                self.sendMacBattery()
+            }
+        }
+        return 1
     }
 }
 

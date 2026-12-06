@@ -186,42 +186,76 @@ fun MainScreen(gattServerManager: GattServerManager, onOpenNotificationsClick: (
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // --- RIGA STATO PULITA E COERENTE ---
-        val isConnected = !statusText.contains("Disconnesso", ignoreCase = true)
+        // --- RIGA STATO, COME NELL'APP PIXEL WATCH ---
+        // "✱ Connesso • 🔋 78%". Da scollegato, sotto, l'ora dell'ultimo valore della batteria del Mac.
+        val isConnected = statusText.contains("Connesso", ignoreCase = true) &&
+                !statusText.contains("Disconnesso", ignoreCase = true)
 
+        // Senza i puntini finali: accanto al "•" della batteria stanno male
         val cleanStatus = when {
             statusText.contains("Disconnesso", ignoreCase = true) -> "Disconnesso"
-            statusText.contains("Connesso", ignoreCase = true) -> "Connesso"
-            else -> statusText
+            isConnected -> "Connesso"
+            else -> statusText.trimEnd('.', '…', ' ')
         }
-
+        // Mai ricevuta (PixelSync vecchio sul Mac): niente batteria
+        val macBattery by remember { MacBattery.current(context); MacBattery.info }.collectAsState()
+        val statusColor = if (isConnected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
+            Icon(
+                imageVector = if (isConnected) Icons.Rounded.BluetoothConnected else Icons.Rounded.BluetoothDisabled,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = statusColor
+            )
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = cleanStatus,
                 style = MaterialTheme.typography.bodyLarge,
-                color = if (isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = statusColor,
                 fontWeight = FontWeight.Medium
             )
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            if (isConnected) {
-                Icon(
-                    imageVector = Icons.Rounded.Link, // <-- Icona Catena Intera
-                    contentDescription = "Connesso",
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.primary // Stesso colore Monet della scritta "Connesso"
+            macBattery?.let { battery ->
+                Text(
+                    text = "•",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = statusColor,
+                    modifier = Modifier.padding(horizontal = 12.dp)
                 )
-            } else {
                 Icon(
-                    imageVector = Icons.Rounded.LinkOff, // <-- Icona Catena Spezzata
-                    contentDescription = "Disconnesso",
+                    painter = painterResource(id = MacBattery.stateIcon(battery.power)),
+                    contentDescription = MacBattery.stateLabel(battery.power),
+                    modifier = Modifier.size(20.dp),
+                    tint = statusColor
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "${battery.level}%",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = statusColor,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+
+        // Da scollegato: a che ora risale l'ultimo valore della batteria
+        macBattery?.takeIf { !it.isConnected }?.let { battery ->
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Schedule,
+                    contentDescription = null,
                     modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant // Stesso grigio della scritta "Disconnesso"
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = MacBattery.formatSince(battery.disconnectedAt!!),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

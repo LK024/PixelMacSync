@@ -1,3 +1,6 @@
 <resources>
     <string name="app_name">MacSync</string>
+    <string name="mac_battery_widget_label">Batteria del Mac</string>
+    <string name="mac_battery_widget_description">La batteria del Mac: in carica, ferma o a batteria, e l\'ultimo valore quando è scollegato</string>
+    <string name="mac_battery_tile_label">Batteria del Mac</string>
 </resources>

@@ -36,6 +36,34 @@
         android:theme="@style/Theme.MacSync"
         android:enableOnBackInvokedCallback="true">
 
+        <!-- Batteria del Mac: riquadro rapido (aggiornato solo quando cambia qualcosa) -->
+        <service
+            android:name=".MacBatteryTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_mac_battery"
+            android:label="@string/mac_battery_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
+
+        <!-- Batteria del Mac: widget della Home (1×1 e 2×1) -->
+        <receiver
+            android:name=".MacBatteryWidget"
+            android:exported="false"
+            android:label="@string/mac_battery_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/mac_battery_widget_info" />
+        </receiver>
+
         <receiver
             android:name=".BootReceiver"
             android:exported="true">
