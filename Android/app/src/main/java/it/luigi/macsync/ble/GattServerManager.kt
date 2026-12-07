@@ -27,6 +27,7 @@ import android.telephony.TelephonyCallback
 import android.telephony.TelephonyDisplayInfo
 import android.telephony.TelephonyManager
 import android.util.Log
+import it.luigi.macsync.MacBattery
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.ByteArrayOutputStream
@@ -308,6 +309,8 @@ class GattServerManager private constructor(private val context: Context) {
                         resetLinkState()
                         _connectionState.value = "Disconnesso. In attesa..."
                         onMacLinkChanged?.invoke(false)
+                        // Resta l'ultima batteria del Mac, con l'ora della disconnessione
+                        MacBattery.onDisconnected(context)
                     }
                 }
             }
@@ -475,6 +478,14 @@ class GattServerManager private constructor(private val context: Context) {
                 if (mtu != null && mtu >= 23) {
                     Log.d("MacSync", "MTU comunicato dal Mac: $mtu")
                     mainHandler.post { mtuByAddress[device.address] = mtu }
+                }
+            }
+            // MAC_BATTERY␟percentuale␟stato (0 a batteria, 1 in carica, 2 attaccato con la carica ferma)
+            "MAC_BATTERY" -> {
+                val level = parts.getOrNull(1)?.trim()?.toIntOrNull()
+                if (level != null && level in 0..100) {
+                    val state = parts.getOrNull(2)?.trim()?.toIntOrNull()
+                    mainHandler.post { MacBattery.onUpdate(context, level, state) }
                 }
             }
             // --- NUOVO COMANDO: RICHIESTA DI SINCRONIZZAZIONE A FREDDO ---

@@ -59,6 +59,7 @@ L’obiettivo è offrire sincronizzazione di notifiche, telemetria e controllo r
 ## ✨ Features Principali
 
 * 📊 **Telemetria in tempo reale**: visualizza dalla Menu Bar del Mac batteria, stato di ricarica, tipo di connessione, segnale e altri indicatori del telefono.
+* 🔋 **Batteria del Mac sul telefono**: percentuale e stato (in carica, carica ferma, a batteria) nell'app, in un riquadro delle Impostazioni rapide e in un widget della Home; da scollegato resta l'ultimo valore con l'ora. Il Mac la invia solo quando cambia.
 * 🔔 **Inoltro notifiche**: le notifiche Android selezionate vengono inoltrate a macOS come notifiche native, mantenendo le icone originali quando disponibili.
 * 🔄 **Reconnection sync**: alla riconnessione Bluetooth, macOS richiede uno snapshot completo dello stato attuale per riallineare notifiche e telemetria.
 * 🛡️ **Filtro anti-doppioni**: le notifiche “summary” o raggruppate vengono filtrate; quando un’app aggiorna una notifica (es. nuovi messaggi nella stessa chat) quella sul Mac viene sostituita, non duplicata. Le notifiche permanenti (download, navigazione, musica) non vengono inoltrate, le chiamate in arrivo sì.
@@ -148,7 +149,7 @@ I campi di ogni pacchetto sono separati da `\u001F`. Il pacchetto telemetrico è
 Le notifiche vengono inoltrate come `POST | ID | Package | Pulsanti | Titolo | Testo` (con banner), `UPDATE | …` con gli stessi campi (aggiornamento silenzioso) oppure `REMOVE | ID`; l'ID è stabile per tutta la vita della notifica Android.
 Il campo *Pulsanti* contiene fino a 3 pulsanti separati da `\u001E`, ognuno come `indice \u001D tipo \u001D nome` (tipo `R` risposta con testo, `D` distruttivo, `A` azione).
 
-Il canale comandi supporta `HOTSPOT_ON`, `HOTSPOT_OFF`, `SYNC_REQ`, `MTU | valore` (inviato dal Mac prima di `SYNC_REQ`), `MAC_NAME | nome del computer`, `KILL | ID` e `ACTION | ID | indice pulsante [| testo risposta]`.
+Il canale comandi supporta `HOTSPOT_ON`, `HOTSPOT_OFF`, `SYNC_REQ`, `MTU | valore` (inviato dal Mac prima di `SYNC_REQ`), `MAC_NAME | nome del computer`, `MAC_BATTERY | percentuale | stato` (0 a batteria, 1 in carica, 2 attaccato con la carica ferma), `KILL | ID` e `ACTION | ID | indice pulsante [| testo risposta]`.
 I comandi possono arrivare a 512 byte: oltre l'MTU vengono inviati come scrittura lunga BLE e ricomposti dal telefono.
 
 Tutte le caratteristiche richiedono un **link cifrato**: solo un Mac abbinato al telefono può leggere telemetria e notifiche o inviare comandi.
@@ -264,6 +265,7 @@ The goal is to offer notification synchronization, telemetry, and remote control
 ## ✨ Main Features
 
 * 📊 **Real-time Telemetry**: View your phone's battery, charging status, connection type, signal strength, and other indicators directly from the Mac Menu Bar.
+* 🔋 **Mac battery on the phone**: percentage and state (charging, charging held, on battery) in the app, in a Quick Settings tile and in a home screen widget; when disconnected the last value stays, with its time. The Mac sends it only when it changes.
 * 🔔 **Notification Forwarding**: Selected Android notifications are forwarded to macOS as native notifications, keeping their original icons when available.
 * 🔄 **Reconnection Sync**: Upon Bluetooth reconnection, macOS requests a complete state snapshot to realign notifications and telemetry.
 * 🛡️ **Anti-Duplicate Filter**: "Summary" or grouped notifications are filtered out; when an app updates a notification (e.g. new messages in the same chat) the Mac notification is replaced, not duplicated. Ongoing notifications (downloads, navigation, music) are not forwarded, incoming calls are.
@@ -353,7 +355,7 @@ Fields in every packet are separated by `\u001F`. The telemetry packet is format
 Notifications are forwarded as `POST | ID | Package | Actions | Title | Text` (with banner), `UPDATE | …` with the same fields (silent update) or `REMOVE | ID`; the ID is stable for the whole life of the Android notification.
 The *Actions* field holds up to 3 actions separated by `\u001E`, each as `index \u001D type \u001D name` (type `R` text reply, `D` destructive, `A` action).
 
-The command channel supports `HOTSPOT_ON`, `HOTSPOT_OFF`, `SYNC_REQ`, `MTU | value` (sent by the Mac before `SYNC_REQ`), `MAC_NAME | computer name`, `KILL | ID` and `ACTION | ID | action index [| reply text]`.
+The command channel supports `HOTSPOT_ON`, `HOTSPOT_OFF`, `SYNC_REQ`, `MTU | value` (sent by the Mac before `SYNC_REQ`), `MAC_NAME | computer name`, `MAC_BATTERY | percentage | state` (0 on battery, 1 charging, 2 plugged in with charging held), `KILL | ID` and `ACTION | ID | action index [| reply text]`.
 Commands can be up to 512 bytes: beyond the MTU they are sent as a BLE long write and reassembled by the phone.
 
 All characteristics require an **encrypted link**: only a Mac paired with the phone can read telemetry and notifications or send commands.
