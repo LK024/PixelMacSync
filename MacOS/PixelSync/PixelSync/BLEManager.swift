@@ -6,6 +6,7 @@ import AppKit
 import UniformTypeIdentifiers
 import SystemConfiguration
 import IOKit.ps
+import os
 
 class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, UNUserNotificationCenterDelegate {
     var centralManager: CBCentralManager!
@@ -50,6 +51,28 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, UNUserNo
     private var pluggedInAt: Date?
     private var powerTrackingStarted = false
     private var heldRecheckScheduled = false
+
+    // --- MAC IN STOP ---
+    // Vero da willSleep a didWake. I risvegli brevi di macOS (Power Nap, manutenzione) non mandano né l'uno
+    // né l'altro: per PixelSync il Mac resta "in stop" dalla chiusura alla riapertura e non si ricollega.
+    // Un collegamento rimasto aperto farebbe svegliare il Mac a ogni dato del telefono.
+    private(set) var systemAsleep = false
+    // Collegamento breve durante un risveglio breve: o solo per chiudere un link rimasto aperto,
+    // o per mandare la batteria (al massimo una volta l'ora e solo se è cambiata)
+    private var shortLinkPeripheral: CBPeripheral?
+    // Comando MAC_BATTERY da mandare; nil = collegamento solo da chiudere
+    private var shortLinkBatteryCommand: String?
+    private var shortLinkToken = 0
+    // Ultimo invio della batteria a Mac in stop (o momento della chiusura): base per "una volta l'ora"
+    private var lastSleepBatteryAt = Date.distantPast
+    private let sleepBatteryInterval: TimeInterval = 3600
+    private let sleepLog = Logger(subsystem: "it.luigi.pixelsyncmac", category: "stop")
+
+    // --- BANNER DOPO LA SINCRONIZZAZIONE A FREDDO ---
+    // Notifiche già mostrate prima di svuotare il Centro Notifiche (ID → titolo␟testo): se tornano identiche
+    // nello snapshot rientrano in silenzio. Ogni voce vale una volta e l'elenco scade dopo 30 s.
+    private var alreadyShown: [String: String] = [:]
+    private var alreadyShownExpiry: DispatchWorkItem?
 
     var connectionAttempts = 0
     
@@ -159,6 +182,10 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, UNUserNo
 
     @objc func macDidSleep() {
         print("MacSync: Coperchio chiuso o stop display. Sgancio il Bluetooth preventivamente.")
+        sleepLog.notice("Mac in stop: collegamento chiuso, niente riconnessioni fino al risveglio")
+        systemAsleep = true
+        // La batteria il telefono ce l'ha già: il primo aggiornamento a Mac chiuso non prima di un'ora
+        lastSleepBatteryAt = Date()
         if let peripheral = pixelPeripheral {
             centralManager.cancelPeripheralConnection(peripheral)
         }
@@ -167,7 +194,12 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, UNUserNo
 
     @objc func macDidWake() {
         print("MacSync: Sistema sveglio. Riavvio motore Bluetooth pulito.")
-        
+        sleepLog.notice("Risveglio vero: riconnessione")
+        systemAsleep = false
+        // Un collegamento breve ancora aperto lo chiude il riavvio del Bluetooth qui sotto
+        shortLinkPeripheral = nil
+        shortLinkBatteryCommand = nil
+
         DispatchQueue.main.async {
             self.connectionStatus = "Risveglio..."
             self.batteryLevel = "--%"
@@ -187,6 +219,12 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, UNUserNo
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         if central.state == .poweredOn {
             isSwitchedOn = true
+            // Nei risvegli brevi macOS riaccende il Bluetooth per PixelSync: niente riconnessione completa
+            if systemAsleep {
+                connectionStatus = "Mac in stop"
+                handleBluetoothOnWhileAsleep()
+                return
+            }
             connectionStatus = "Scansione..."
             
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -194,8 +232,12 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, UNUserNo
             }
         } else {
             isSwitchedOn = false
-            connectionStatus = "Bluetooth OFF"
-            
+            connectionStatus = systemAsleep ? "Mac in stop" : "Bluetooth OFF"
+            // Fine del risveglio breve: un collegamento breve non concluso si chiude al prossimo risveglio
+            shortLinkPeripheral?.delegate = nil
+            shortLinkPeripheral = nil
+            shortLinkBatteryCommand = nil
+
             pixelPeripheral?.delegate = nil
             pixelPeripheral = nil
             commandCharacteristic = nil
@@ -211,7 +253,7 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, UNUserNo
     }
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String : Any], rssi RSSI: NSNumber) {
-        guard self.pixelPeripheral == nil else { return }
+        guard self.pixelPeripheral == nil, !systemAsleep else { return }
         if let trusted = trustedPeripheralID, peripheral.identifier != trusted { return }
 
         centralManager.stopScan()
@@ -245,6 +287,10 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, UNUserNo
     }
     
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        if systemAsleep {
+            shortLinkDidConnect(peripheral)
+            return
+        }
         connectionAttempts = 0
         connectionStatus = "Connesso al Pixel"
         peripheral.discoverServices([serviceUUID])
@@ -252,7 +298,11 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, UNUserNo
     
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         print("MacSync: Dispositivo disconnesso. Ripristino stato e riavvio scansione.")
-        
+        if peripheral === shortLinkPeripheral {
+            shortLinkPeripheral = nil
+            shortLinkBatteryCommand = nil
+        }
+
         DispatchQueue.main.async {
             self.connectionStatus = "Ricerca..."
             self.batteryLevel = "--%"
@@ -274,6 +324,10 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, UNUserNo
     
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         print("MacSync: Connessione fallita dal sistema.")
+        if peripheral === shortLinkPeripheral {
+            shortLinkPeripheral = nil
+            shortLinkBatteryCommand = nil
+        }
         DispatchQueue.main.async {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
                 if self.centralManager.state == .poweredOn {
@@ -327,6 +381,8 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, UNUserNo
     }
     
     func startScanningOrReconnect() {
+        // Mac in stop: si ricollega solo al risveglio vero (macDidWake), anche per i timer già in volo
+        guard !systemAsleep else { return }
         if let peripheral = pixelPeripheral {
             if peripheral.state == .connected { return }
             if peripheral.state == .connecting { return }
@@ -380,6 +436,9 @@ class BLEManager: NSObject, ObservableObject, CBCentralManagerDelegate, UNUserNo
     }
 
     func forceRestartBluetooth() {
+        guard !systemAsleep else { return }
+        shortLinkPeripheral = nil
+        shortLinkBatteryCommand = nil
         if let peripheral = pixelPeripheral {
             centralManager.cancelPeripheralConnection(peripheral)
             peripheral.delegate = nil
@@ -420,6 +479,11 @@ extension BLEManager: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard let services = peripheral.services else { return }
         for service in services where service.uuid == serviceUUID {
+            // Collegamento breve a Mac in stop: solo telemetria (per risultare collegato sul telefono) e comandi
+            if peripheral === shortLinkPeripheral {
+                peripheral.discoverCharacteristics([telemetryUUID, commandUUID], for: service)
+                continue
+            }
             // 🚀 Rimosso macStateUUID dalla richiesta di scoperta
             peripheral.discoverCharacteristics([telemetryUUID, notificationsUUID, commandUUID], for: service)
         }
@@ -427,6 +491,10 @@ extension BLEManager: CBPeripheralDelegate {
     
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard let characteristics = service.characteristics else { return }
+        if peripheral === shortLinkPeripheral {
+            shortLinkDidDiscover(peripheral, characteristics: characteristics)
+            return
+        }
         for characteristic in characteristics {
             if characteristic.uuid == telemetryUUID {
                 peripheral.readValue(for: characteristic)
@@ -437,35 +505,60 @@ extension BLEManager: CBPeripheralDelegate {
             }
             if characteristic.uuid == commandUUID {
                 self.commandCharacteristic = characteristic
-                
+
                 // --- FIX: SYNC A FREDDO (Reconnection Sync) ---
-                UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-                print("MacSync: Centro notifiche Mac svuotato per la sincronizzazione.")
-
-                // L'MTU vero del collegamento, prima di SYNC_REQ: Android non sempre lo comunica a MacSync
-                // e senza questo il telefono taglierebbe ogni pacchetto a 20 byte (notifiche e batteria scartate)
-                let mtu = peripheral.maximumWriteValueLength(for: .withoutResponse) + 3
-                if let data = "MTU\u{001F}\(mtu)".data(using: .utf8) {
-                    peripheral.writeValue(data, for: characteristic, type: .withResponse)
-                    print("MacSync: MTU \(mtu) comunicato ad Android.")
+                // Prima di svuotare il Centro Notifiche ci segniamo cosa era già mostrato: nello snapshot
+                // le notifiche identiche rientrano in silenzio, il banner resta per quelle nuove o cambiate
+                let center = UNUserNotificationCenter.current()
+                center.getDeliveredNotifications { delivered in
+                    DispatchQueue.main.async {
+                        self.rememberShownNotifications(delivered)
+                        center.removeAllDeliveredNotifications()
+                        print("MacSync: Centro notifiche Mac svuotato per la sincronizzazione.")
+                        guard peripheral.state == .connected, self.commandCharacteristic === characteristic else { return }
+                        self.startColdSync(peripheral, characteristic: characteristic)
+                    }
                 }
-
-                let syncCommand = "SYNC_REQ"
-                if let data = syncCommand.data(using: .utf8) {
-                    peripheral.writeValue(data, for: characteristic, type: .withResponse)
-                    print("MacSync: Comando SYNC_REQ inviato ad Android.")
-                }
-
-                // Il nome vero del Mac: Android lo mostra nell'app e, se il Mac è associato, nell'elenco Bluetooth
-                if let computerName = SCDynamicStoreCopyComputerName(nil, nil) as String?,
-                   let data = "MAC_NAME\u{001F}\(computerName.prefix(100))".data(using: .utf8) {
-                    peripheral.writeValue(data, for: characteristic, type: .withResponse)
-                }
-
-                // Batteria del Mac: subito alla connessione, poi solo quando cambia
-                sendMacBattery(force: true)
             }
         }
+    }
+
+    private func rememberShownNotifications(_ delivered: [UNNotification]) {
+        alreadyShown = [:]
+        for notification in delivered {
+            let content = notification.request.content
+            guard content.userInfo["notifId"] != nil else { continue }
+            alreadyShown[notification.request.identifier] = content.title + "\u{001F}" + content.body
+        }
+        alreadyShownExpiry?.cancel()
+        let expiry = DispatchWorkItem { [weak self] in self?.alreadyShown = [:] }
+        alreadyShownExpiry = expiry
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: expiry)
+    }
+
+    private func startColdSync(_ peripheral: CBPeripheral, characteristic: CBCharacteristic) {
+        // L'MTU vero del collegamento, prima di SYNC_REQ: Android non sempre lo comunica a MacSync
+        // e senza questo il telefono taglierebbe ogni pacchetto a 20 byte (notifiche e batteria scartate)
+        let mtu = peripheral.maximumWriteValueLength(for: .withoutResponse) + 3
+        if let data = "MTU\u{001F}\(mtu)".data(using: .utf8) {
+            peripheral.writeValue(data, for: characteristic, type: .withResponse)
+            print("MacSync: MTU \(mtu) comunicato ad Android.")
+        }
+
+        let syncCommand = "SYNC_REQ"
+        if let data = syncCommand.data(using: .utf8) {
+            peripheral.writeValue(data, for: characteristic, type: .withResponse)
+            print("MacSync: Comando SYNC_REQ inviato ad Android.")
+        }
+
+        // Il nome vero del Mac: Android lo mostra nell'app e, se il Mac è associato, nell'elenco Bluetooth
+        if let computerName = SCDynamicStoreCopyComputerName(nil, nil) as String?,
+           let data = "MAC_NAME\u{001F}\(computerName.prefix(100))".data(using: .utf8) {
+            peripheral.writeValue(data, for: characteristic, type: .withResponse)
+        }
+
+        // Batteria del Mac: subito alla connessione, poi solo quando cambia
+        sendMacBattery(force: true)
     }
     
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
@@ -500,7 +593,8 @@ extension BLEManager: CBPeripheralDelegate {
             }
         }
 
-        if characteristic.uuid == notificationsUUID {
+        // A Mac in stop le notifiche non si mostrano: arrivano con la sincronizzazione alla riapertura
+        if characteristic.uuid == notificationsUUID, !systemAsleep {
             if let data = characteristic.value {
                 let payload = String(decoding: data, as: UTF8.self)
                 let parts = payload.components(separatedBy: "\u{001F}")
@@ -520,7 +614,12 @@ extension BLEManager: CBPeripheralDelegate {
                     let content = UNMutableNotificationContent()
                     content.title = title
                     content.body = body
-                    if action == "UPDATE" {
+                    // Già mostrata prima della sincronizzazione a freddo e identica: rientra senza banner
+                    var alreadySeen = false
+                    if action == "POST", let shown = alreadyShown.removeValue(forKey: notifId) {
+                        alreadySeen = shown == title + "\u{001F}" + body
+                    }
+                    if action == "UPDATE" || alreadySeen {
                         // Sostituisce la notifica esistente solo nel Centro Notifiche: niente banner, niente suono
                         content.interruptionLevel = .passive
                     } else {
@@ -560,6 +659,10 @@ extension BLEManager: CBPeripheralDelegate {
 
 extension BLEManager {
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        if peripheral === shortLinkPeripheral {
+            shortLinkDidWrite(peripheral, error: error)
+            return
+        }
         guard characteristic.uuid == commandUUID, actionInFlight else { return }
         actionInFlight = false
         let replyText = pendingReplyText
@@ -575,6 +678,108 @@ extension BLEManager {
             batterySendPending = false
             sendMacBattery(force: true)
         }
+    }
+}
+
+// MARK: - Mac in stop: niente riconnessioni, solo collegamenti brevi
+extension BLEManager {
+
+    // Risveglio breve (macOS riaccende il Bluetooth per PixelSync): chiude un collegamento rimasto aperto
+    // nel chip e, se è il momento, manda la batteria. Mai la sincronizzazione completa.
+    func handleBluetoothOnWhileAsleep() {
+        guard shortLinkPeripheral == nil else { return }
+        let trusted = trustedPeripheralID
+        let lingering = centralManager.retrieveConnectedPeripherals(withServices: [serviceUUID])
+            .first { trusted == nil || $0.identifier == trusted }
+        let batteryCommand = trusted == nil ? nil : sleepBatteryCommandIfDue()
+
+        let phone: CBPeripheral
+        if let lingering = lingering {
+            phone = lingering
+        } else if batteryCommand != nil, let trusted = trusted,
+                  let known = centralManager.retrievePeripherals(withIdentifiers: [trusted]).first {
+            phone = known
+        } else {
+            return
+        }
+
+        shortLinkToken += 1
+        let token = shortLinkToken
+        shortLinkPeripheral = phone
+        shortLinkBatteryCommand = batteryCommand
+        phone.delegate = self
+        if batteryCommand != nil {
+            sleepLog.notice("Mac in stop: collegamento breve per la batteria")
+        } else {
+            sleepLog.notice("Mac in stop: chiudo un collegamento rimasto aperto")
+        }
+        // Il collegamento passa dalla nostra app anche se è già aperto nel chip: solo così possiamo chiuderlo
+        centralManager.connect(phone, options: nil)
+
+        // Se non si conclude in 5 s si chiude; si riprova al prossimo risveglio breve
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self = self, self.shortLinkToken == token, self.shortLinkPeripheral != nil else { return }
+            self.sleepLog.notice("Mac in stop: collegamento breve non concluso in 5 s, chiuso")
+            self.endShortLink()
+        }
+    }
+
+    // Al massimo una volta l'ora e solo se percentuale o stato sono cambiati dall'ultimo invio
+    private func sleepBatteryCommandIfDue() -> String? {
+        guard Date().timeIntervalSince(lastSleepBatteryAt) >= sleepBatteryInterval,
+              let reading = readMacBattery() else { return nil }
+        let command = "MAC_BATTERY\u{001F}\(reading.level)\u{001F}\(displayedState(for: reading))"
+        return command == lastSentBattery ? nil : command
+    }
+
+    func shortLinkDidConnect(_ peripheral: CBPeripheral) {
+        // Connessione non chiesta (es. richiesta rimasta in sospeso da prima dello stop): si chiude
+        guard peripheral === shortLinkPeripheral else {
+            centralManager.cancelPeripheralConnection(peripheral)
+            return
+        }
+        guard shortLinkBatteryCommand != nil else {
+            endShortLink()
+            return
+        }
+        peripheral.discoverServices([serviceUUID])
+    }
+
+    func shortLinkDidDiscover(_ peripheral: CBPeripheral, characteristics: [CBCharacteristic]) {
+        guard let telemetry = characteristics.first(where: { $0.uuid == telemetryUUID }),
+              characteristics.contains(where: { $0.uuid == commandUUID }) else {
+            endShortLink()
+            return
+        }
+        // Il telefono considera collegato il Mac solo dopo l'iscrizione: così alla chiusura aggiorna l'orario
+        peripheral.setNotifyValue(true, for: telemetry)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        guard peripheral === shortLinkPeripheral, characteristic.uuid == telemetryUUID else { return }
+        guard error == nil, let command = shortLinkBatteryCommand, let data = command.data(using: .utf8),
+              let commandCharacteristic = characteristic.service?.characteristics?.first(where: { $0.uuid == commandUUID }) else {
+            endShortLink()
+            return
+        }
+        peripheral.writeValue(data, for: commandCharacteristic, type: .withResponse)
+    }
+
+    func shortLinkDidWrite(_ peripheral: CBPeripheral, error: Error?) {
+        if error == nil, let command = shortLinkBatteryCommand {
+            lastSentBattery = command
+            lastSleepBatteryAt = Date()
+            let fields = command.components(separatedBy: "\u{001F}")
+            sleepLog.notice("Mac in stop: batteria inviata (\(fields.dropFirst().joined(separator: " "), privacy: .public))")
+        }
+        endShortLink()
+    }
+
+    func endShortLink() {
+        guard let peripheral = shortLinkPeripheral else { return }
+        shortLinkPeripheral = nil
+        shortLinkBatteryCommand = nil
+        centralManager.cancelPeripheralConnection(peripheral)
     }
 }
 
