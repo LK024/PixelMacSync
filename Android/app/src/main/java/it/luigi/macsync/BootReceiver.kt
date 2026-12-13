@@ -5,9 +5,12 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 
+// Avvia il servizio Bluetooth all'accensione del telefono e dopo ogni aggiornamento di MacSync:
+// l'aggiornamento chiude l'app, e senza questo il Mac resterebbe scollegato finché non la apri.
+// Entrambi gli avvisi permettono di avviare un servizio in primo piano anche con l'app chiusa.
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
 
             // Leggiamo la preferenza per l'avvio automatico (di default è ON / true)
             val prefs = context.getSharedPreferences("MacSync_Prefs", Context.MODE_PRIVATE)

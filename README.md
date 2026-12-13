@@ -59,7 +59,7 @@ L’obiettivo è offrire sincronizzazione di notifiche, telemetria e controllo r
 ## ✨ Features Principali
 
 * 📊 **Telemetria in tempo reale**: visualizza dalla Menu Bar del Mac batteria, stato di ricarica, tipo di connessione, segnale e altri indicatori del telefono.
-* 🔋 **Batteria del Mac sul telefono**: percentuale e stato (in carica, carica ferma, a batteria) nell'app, in un riquadro delle Impostazioni rapide e in un widget della Home; da scollegato resta l'ultimo valore con l'ora. Il Mac la invia solo quando cambia.
+* 🔋 **Batteria del Mac sul telefono**: percentuale e stato (in carica, carica ferma, a batteria) nell'app e in un widget della Home, nome del Mac e percentuale in un riquadro delle Impostazioni rapide; da scollegato resta l'ultimo valore con l'ora. Il Mac la invia solo quando cambia.
 * 🔔 **Inoltro notifiche**: le notifiche Android selezionate vengono inoltrate a macOS come notifiche native, mantenendo le icone originali quando disponibili.
 * 🔄 **Reconnection sync**: alla riconnessione Bluetooth, macOS richiede uno snapshot completo dello stato attuale per riallineare notifiche e telemetria. Le notifiche già mostrate prima rientrano in silenzio; il banner resta per quelle nuove o cambiate.
 * 💤 **Mac in stop**: a coperchio chiuso PixelSync non si ricollega (un collegamento aperto farebbe risvegliare il Mac di continuo). Nei risvegli brevi di macOS manda solo la batteria, al massimo una volta l’ora e solo se è cambiata; tutto il resto si riallinea alla riapertura.
@@ -266,7 +266,7 @@ The goal is to offer notification synchronization, telemetry, and remote control
 ## ✨ Main Features
 
 * 📊 **Real-time Telemetry**: View your phone's battery, charging status, connection type, signal strength, and other indicators directly from the Mac Menu Bar.
-* 🔋 **Mac battery on the phone**: percentage and state (charging, charging held, on battery) in the app, in a Quick Settings tile and in a home screen widget; when disconnected the last value stays, with its time. The Mac sends it only when it changes.
+* 🔋 **Mac battery on the phone**: percentage and state (charging, charging held, on battery) in the app and in a home screen widget, the Mac's name and percentage in a Quick Settings tile; when disconnected the last value stays, with its time. The Mac sends it only when it changes.
 * 🔔 **Notification Forwarding**: Selected Android notifications are forwarded to macOS as native notifications, keeping their original icons when available.
 * 🔄 **Reconnection Sync**: Upon Bluetooth reconnection, macOS requests a complete state snapshot to realign notifications and telemetry. Notifications already shown before come back silently; new or changed ones still get a banner.
 * 💤 **Mac asleep**: with the lid closed PixelSync does not reconnect (an open link would keep waking the Mac). During macOS's brief dark wakes it only sends the battery, at most once an hour and only if it changed; everything else catches up when the Mac wakes.
