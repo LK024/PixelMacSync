@@ -40,7 +40,7 @@
         <service
             android:name=".MacBatteryTileService"
             android:exported="true"
-            android:icon="@drawable/ic_mac_battery"
+            android:icon="@drawable/ic_mac_laptop"
             android:label="@string/mac_battery_tile_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
@@ -69,6 +69,7 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 
