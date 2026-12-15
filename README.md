@@ -199,6 +199,10 @@ Il client macOS allega a ogni notifica l’icona `~/Pictures/MacSyncIcons/<Packa
 <img width="928" height="515" alt="Screenshot 2026-06-05 alle 11 47 53" src="https://github.com/user-attachments/assets/c8b705e1-d121-4662-9f16-ce8afe234c3d" />
 </p>
 
+## 📄 Licenza
+
+Distribuito con licenza [MIT](LICENSE): puoi usare, modificare e ridistribuire il codice, mantenendo la nota di copyright. I file con una propria intestazione di licenza (per esempio quelli di Gradle e Android) mantengono la loro. L'immagine `macbookpro.png` non è coperta dalla licenza.
+
 <br><br><br>
 
 ---
@@ -405,3 +409,7 @@ The macOS client attaches the icon `~/Pictures/MacSyncIcons/<PackageName>.png` t
 <p align="center">
 <img width="928" height="515" alt="Screenshot 2026-06-05 alle 11 47 53" src="https://github.com/user-attachments/assets/c8b705e1-d121-4662-9f16-ce8afe234c3d" />
 </p>
+
+## 📄 License
+
+Released under the [MIT License](LICENSE): you can use, modify and redistribute the code, as long as you keep the copyright notice. Files with their own license header (such as the Gradle and Android ones) keep it. The `macbookpro.png` image is not covered by the license.
